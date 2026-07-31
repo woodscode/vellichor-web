@@ -20,9 +20,12 @@
     <div class="logo">📖</div>
     <h1>Vellichor</h1>
     <p class="muted">Turn your stories into audiobooks</p>
-    <input type="password" id="password" placeholder="Password" autofocus autocomplete="current-password" />
+    <input type="text" id="username" placeholder="Username" autofocus
+           autocomplete="username" autocapitalize="none" spellcheck="false" />
+    <input type="password" id="password" placeholder="Password" autocomplete="current-password" />
     <button type="submit">Sign in</button>
     <div id="err" class="login-err"></div>
+    <p class="muted small">Accounts are created by whoever runs this Vellichor.</p>
   </form>
   <script>
     const f = document.getElementById('loginForm');
@@ -30,12 +33,27 @@
       e.preventDefault();
       const err = document.getElementById('err');
       err.textContent = '';
-      const r = await fetch('/api/login', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: document.getElementById('password').value }),
-      });
-      if (r.ok) { location.href = '/'; }
-      else { err.textContent = 'Incorrect password'; }
+      const btn = f.querySelector('button');
+      btn.disabled = true;
+      try {
+        const r = await fetch('/api/login', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: document.getElementById('username').value.trim(),
+            password: document.getElementById('password').value,
+          }),
+        });
+        if (r.ok) { location.href = '/'; return; }
+        // 429 carries a "try again in N minutes" message worth showing verbatim;
+        // anything else stays deliberately vague about which half was wrong.
+        const detail = (await r.json().catch(() => ({}))).detail;
+        err.textContent = (r.status === 429 && detail)
+          ? detail : 'Incorrect username or password';
+        document.getElementById('password').value = '';
+      } catch (e) {
+        err.textContent = 'Could not reach the server';
+      }
+      btn.disabled = false;
     });
   </script>
 </body>

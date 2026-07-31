@@ -16,9 +16,19 @@ services:
       # GPU
       NVIDIA_VISIBLE_DEVICES: "all"
       NVIDIA_DRIVER_CAPABILITIES: "compute,utility"
-      # Auth (set in .env)
+      # Auth (set in .env). VELLICHOR_PASSWORD seeds the admin account on first
+      # start; afterwards passwords live (scrypt-hashed) in data/users.json and
+      # are managed in the app, so this value is ignored.
       VELLICHOR_PASSWORD: "${VELLICHOR_PASSWORD}"
+      VELLICHOR_ADMIN_USER: "${VELLICHOR_ADMIN_USER:-admin}"
       SECRET_KEY: "${SECRET_KEY}"
+      # Login brute-force protection. TRUSTED_PROXIES decides whose
+      # X-Forwarded-For is believed when working out the real client IP — get it
+      # wrong and the limiter either buckets everyone together or can be bypassed
+      # with a spoofed header. "private" suits a reverse proxy on your LAN.
+      TRUSTED_PROXIES: "${TRUSTED_PROXIES:-private}"
+      LOGIN_MAX_FAILS: "${LOGIN_MAX_FAILS:-5}"
+      LOGIN_LOCK_SECONDS: "${LOGIN_LOCK_SECONDS:-10}"
       # Own exported audiobooks as the Audiobookshelf user so ABS can read them
       ABS_UID: "911"
       ABS_GID: "911"

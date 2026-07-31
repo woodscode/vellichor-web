@@ -22,7 +22,7 @@ built on a GTX 1080); falls back to CPU. Open source (MIT).
 git clone https://github.com/woodscode/vellichor-web.git
 cd vellichor-web
 
-# 2. Create your .env: set a login password and a cookie-signing key
+# 2. Create your .env: set the admin password and a cookie-signing key
 cp .env.example .env
 sed -i "s|^SECRET_KEY=.*|SECRET_KEY=$(openssl rand -hex 32)|" .env
 $EDITOR .env                       # set VELLICHOR_PASSWORD
@@ -40,8 +40,11 @@ docker compose up -d --build
 # 5. (Optional) enable AI Smart cast — pull the local LLM once
 docker exec vellichor-ollama ollama pull llama3.2:3b
 ```
-Then open **http://<server-ip>:7777** and log in with your `VELLICHOR_PASSWORD`.
-Store that password in your password manager.
+Then open **http://<server-ip>:7777** and sign in as **`admin`** with your
+`VELLICHOR_PASSWORD`. Store that password in your password manager.
+
+To give someone else an account, click **👤 admin** in the header → **People** →
+add a username and an initial password. See *Accounts* below.
 
 ## Features
 - Built-in **story editor** (type/paste, `#` lines become chapters) + upload
@@ -49,8 +52,9 @@ Store that password in your password manager.
   EPUBs are split into chapters in reading order using the book's table of
   contents; PDFs split on their bookmarks/outline when present.
 - **📚 Book library & batch conversion** — a managed shelf of source files at
-  `data/books/`. Add files or a whole folder from the *Upload* tab, or just drop
-  ebooks straight into the `data/books` share and they appear automatically.
+  `data/users/<username>/books/`. Add files or a whole folder from the *Upload*
+  tab, or just drop ebooks straight into that share and they appear
+  automatically.
   Then **Convert all**, or tick a few and **Convert selected** — each book shows
   its detected chapter count, and batch jobs queue one at a time using the
   voice/settings you've chosen.
@@ -104,7 +108,17 @@ Store that password in your password manager.
 - **🎨 Themes** — **Bookshop Light** (aged paper), **Bookshop Dark** (a lamplit
   study), and **Violet** (the original look), switchable from the header and
   remembered per browser.
-- Password login; job history survives restarts.
+- **Accounts** — everyone signs in with their own username and gets their own
+  stories, saved voices, book library, presets, pronunciations and conversion
+  history. Job history survives restarts.
+
+## Tests
+The account layer has standalone smoke tests (no pytest needed) — see
+[`tests/README.md`](tests/README.md):
+```bash
+pip install fastapi httpx python-multipart itsdangerous   # once, outside the container
+for t in tests/test_*.py; do python3 "$t" || break; done
+```
 
 ## Managing it
 ```bash
@@ -139,7 +153,7 @@ emotional narration. Two extra controls appear:
   - **Upload a clip** — a clean 5–30s single-speaker clip works best.
 
 Saved voices form a **My Voices** library reusable across books, stored under
-`data/voices/`. Cloning runs **locally on your GPU** — clips never leave the box.
+`data/users/<username>/voices/` — your recordings are private to your account. Cloning runs **locally on your GPU** — clips never leave the box.
 
 Notes:
 - **The microphone only works on a secure page** (`https://` or `localhost`). Over
@@ -153,37 +167,96 @@ Notes:
   watermark by design (harmless for personal use).
 
 ## Configuration (`.env`)
-- `VELLICHOR_PASSWORD` — login password (change anytime, then `up -d`).
+- `VELLICHOR_PASSWORD` — the **initial** password for the admin account, applied
+  on first start. Once set, change it in the app (**👤 → Your password**); the
+  env var is then ignored, so a stale `.env` can't undo it. Leaving it blank
+  disables sign-in entirely (see *Security*).
+- `VELLICHOR_ADMIN_USER` — optional; the admin's username (default `admin`).
+  Only used when the account store is first created.
 - `SECRET_KEY` — session-cookie signing key (don't change or logins reset).
+- `TRUSTED_PROXIES` — whose `X-Forwarded-For` to believe when identifying a
+  caller for rate limiting: `private` (default — loopback + RFC1918, right for a
+  reverse proxy on your LAN/Docker network), `none` (no proxy; Vellichor is
+  reached directly), or a comma-separated list of IPs/CIDRs.
+- `LOGIN_MAX_FAILS` / `LOGIN_LOCK_SECONDS` — failed sign-ins before lockout
+  (default 5) and the first lockout's length (default 10s, doubling per failure
+  up to 15 minutes).
 - `NOTIFY_URL` — optional. Set to an ntfy/gotify URL to get a push when a
   conversion finishes, e.g. `http://<server-ip>:8087/vellichor`.
 
 ## Data
-- `./data/` — uploads, job workdirs, job history (`jobs.json`), your **book
-  library** (`books/`), saved cloning voices (`voices/`), setting presets and
-  saved stories, cached voice samples (`samples/`), and the Hugging Face model
-  cache (`hf-cache/`).
-- Models download on first use and are cached in `./data/hf-cache`.
+Shared, at the top of `./data/`:
+- `users.json` — the account list (usernames, roles, scrypt password hashes).
+- `jobs/` + `jobs.json` — conversion workdirs and history (each job records its
+  owner; you only ever see your own).
+- `samples/`, `refs/`, `ambience/`, `hf-cache/` — cached voice samples, cloning
+  references, ambience beds and the Hugging Face model cache. Models download on
+  first use.
+- `uploads/` — transient scratch space.
+
+Private, one folder per account under `./data/users/<username>/`:
+- `books/` — that person's **book library**. Drop ebooks in over SMB and they
+  appear in their UI.
+- `voices/` — their saved **My Voices** cloning clips.
+- `stories.json`, `presets.json`, `pronunciations.json` — their saved stories,
+  setting presets and pronunciation rules.
+
+Deleting an account from the People panel deletes its folder and its
+conversions; audiobooks already exported to Audiobookshelf stay put.
 
 ## Notes
 - GPU is used automatically (`⚡ GPU` chip in the header). Falls back to CPU if
   the NVIDIA runtime is unavailable.
 - Conversions run one at a time (single worker) so the GPU isn't oversubscribed.
 
+## Accounts
+- Everyone gets a username and their own private library. **Private:** stories,
+  saved voices, book library, presets, pronunciations, conversions and their
+  downloads. **Shared:** the voice models and preset voices, ambience beds, and
+  the Audiobookshelf library you export into.
+- **Admins** manage people: **👤 <you>** in the header → **People** → add
+  someone, reset a password, promote/demote, or delete. There is **no
+  self-registration** — nobody can create their own account.
+- Resetting or changing a password signs that person out of every device
+  immediately. So does deleting their account.
+- Two people exporting the same *title by author* into the shared Audiobookshelf
+  library would collide; the second export is refused (with a note on the job)
+  rather than overwriting the first.
+- **Upgrading from the single-password version:** the first start creates the
+  `admin` account from your existing `VELLICHOR_PASSWORD` and moves all existing
+  data — stories, books, voices, presets, pronunciations, job history — into it.
+  Nothing is lost and the move happens once (marked by `data/.multiuser-migrated`).
+
 ## Security & deployment
-- **Set a password.** Auth is a single shared password (`VELLICHOR_PASSWORD`).
-  If it's left **blank, authentication is disabled entirely** — only do that on
-  a trusted private network.
-- **Don't expose it directly to the internet.** This is a self-hosted personal
-  tool with a single-password gate, not a hardened multi-user service. If you
-  need remote access, put it behind a reverse proxy (Nginx Proxy Manager,
-  Traefik, Caddy) with HTTPS and ideally an extra auth layer (e.g. Authelia).
+- **Set a password.** `VELLICHOR_PASSWORD` seeds the admin account. If **no
+  account has a password**, authentication is disabled entirely and every
+  request runs as the admin — only do that on a trusted private network.
+- Passwords are stored as **scrypt hashes** in `data/users.json` (mode 600),
+  never in plaintext.
+- **The login form is rate limited.** After `LOGIN_MAX_FAILS` failures a caller
+  is locked out for a doubling delay (10s, 20s, 40s … capped at 15 min), so a
+  password list gets a handful of guesses and then a few per hour. Signing in
+  successfully clears the record, and a quiet 15 minutes resets the count.
+  Failures are logged (`docker compose logs`) with the username and IP, so you
+  can see when you're being probed. A *username* can only be locked for 60s —
+  long enough to slow distributed guessing, too short for anyone to lock a
+  housemate out on purpose.
+- **Set `TRUSTED_PROXIES` correctly** — it's what makes the above work. Behind a
+  reverse proxy, the connection always comes from the proxy, so without it every
+  visitor shares one bucket and one attacker locks out the house. It's also why
+  `X-Forwarded-For` is only believed from a trusted peer: taking it from anyone
+  would let an attacker send a fresh header per request and never be limited.
+- **Don't expose it directly to the internet.** Accounts keep housemates out of
+  each other's libraries; they are not a hardened security boundary against the
+  open web. If you need remote access, put it behind a reverse proxy (Nginx
+  Proxy Manager, Traefik, Caddy) with HTTPS and ideally an extra auth layer
+  (e.g. Authelia).
 - **Keep `.env` private** (`chmod 600`). It holds your password and
   `SECRET_KEY` and is gitignored — never commit it.
 - **`SECRET_KEY`** signs the session cookie. Generate one with
   `openssl rand -hex 32`. Changing it invalidates existing logins.
-- **Uploaded documents** (epub/pdf/docx/html/rtf/fb2/…) are parsed server-side;
-  only allow uploads from people you trust.
+- **Uploaded documents** (epub/pdf/docx/html/rtf/fb2/…) are parsed server-side,
+  and every account can use the GPU — only hand out accounts to people you trust.
 
 ## License
 [MIT](LICENSE) — free to use, modify, and redistribute. TTS by

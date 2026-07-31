@@ -8,12 +8,16 @@ On your Unraid box:
 1. **Docker** tab → **Add Container**.
 2. Set **Template** to the raw URL of this file, or paste the fields manually:
    `https://raw.githubusercontent.com/woodscode/vellichor-web/main/unraid/vellichor-web.xml`
-3. Set **Login password** (and ideally **Secret key** = `openssl rand -hex 32`),
+3. Set **Admin password** (and ideally **Secret key** = `openssl rand -hex 32`),
    point **App data** at an appdata path, and **Audiobook library** at your
    library share (or clear it).
 4. **GPU:** keep `--runtime=nvidia` in *Extra Parameters* only if you have the
    **Nvidia Driver** plugin installed; otherwise clear it to run on CPU.
-5. Apply, then browse to `http://<server-ip>:7777`.
+5. Apply, then browse to `http://<server-ip>:7777` and sign in as **`admin`**
+   with that password.
+6. **More people?** In the app, **👤 admin** → **People** → add a username and
+   an initial password. Each account gets its own stories, voices, books and
+   conversions; the voice models and the Audiobookshelf library are shared.
 
 ## AI Smart cast (optional)
 Smart cast uses a local **Ollama** LLM to attribute dialogue to speakers. The

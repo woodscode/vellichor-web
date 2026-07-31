@@ -18,6 +18,7 @@ import directives
 import engines
 import chatterbox_engine as cbx
 import myvoices
+import paths
 import pronunciations as pron
 import gpu
 
@@ -28,6 +29,7 @@ class Cancelled(Exception):
 LIBRARY_DIR = "/library"           # bind-mounted Audiobookshelf library
 ABS_UID = int(os.environ.get("ABS_UID", "911"))
 ABS_GID = int(os.environ.get("ABS_GID", "911"))
+EXPORT_MARK = ".vellichor-owner"   # who exported this book (see _claim_export_dir)
 def _silence(seconds: float) -> np.ndarray:
     return np.zeros(int(SAMPLE_RATE * max(0.0, seconds)), dtype="float32")
 
@@ -89,6 +91,34 @@ def _chown(path):
         os.chown(path, ABS_UID, ABS_GID)
     except (PermissionError, OSError):
         pass
+
+
+def _claim_export_dir(book_dir: str, owner: str) -> bool:
+    """Stake a claim on an export folder in the *shared* Audiobookshelf library.
+
+    Everyone exports into one library (that's the point — a family shelf), so two
+    users converting the same author+title would land on the same folder. Each
+    export drops a small owner marker; a folder already claimed by someone else
+    is refused rather than silently overwritten. Re-exporting your own book still
+    overwrites, which is what a re-render should do.
+    """
+    mark = os.path.join(book_dir, EXPORT_MARK)
+    try:
+        with open(mark, "r", encoding="utf-8") as f:
+            claimed_by = f.read().strip()
+    except OSError:
+        claimed_by = ""
+    if claimed_by and owner and claimed_by != owner:
+        return False
+    os.makedirs(book_dir, exist_ok=True)
+    if owner:
+        try:
+            with open(mark, "w", encoding="utf-8") as f:
+                f.write(owner)
+            _chown(mark)
+        except OSError:
+            pass
+    return True
 
 
 def _clamp_speed(x: float) -> float:
@@ -160,7 +190,7 @@ def _loudnorm_af(job):
 def _render_kokoro_reference(voice: str, workdir: str) -> str:
     """Render a short Kokoro sample of `voice` for use as a Chatterbox cloning
     reference (a "bundled voice pack"). Cached across jobs under /data/refs."""
-    refs = os.path.join("/data", "refs")
+    refs = os.path.join(paths.DATA_DIR, "refs")
     os.makedirs(refs, exist_ok=True)
     out = os.path.join(refs, f"{voice}.wav")
     if os.path.exists(out) and os.path.getsize(out) > 0:
@@ -182,11 +212,12 @@ def _prepare_reference(src: str, workdir: str) -> str:
 def _resolve_reference(job: dict, voice: str, workdir: str) -> str:
     """Pick the Chatterbox cloning reference, in priority order:
     a one-off uploaded/recorded clip → a saved 'My Voice' → else a Kokoro-rendered
-    sample of the selected preset voice."""
+    sample of the selected preset voice. Saved voices are looked up in the job
+    owner's collection, so a borrowed id resolves to nothing."""
     one_off = job.get("reference_path")
     if one_off and os.path.exists(one_off):
         return _prepare_reference(one_off, workdir)
-    saved = myvoices.path_for(job.get("reference_voice"))
+    saved = myvoices.path_for(job.get("owner"), job.get("reference_voice"))
     if saved:                       # already normalized at save time
         return saved
     return _render_kokoro_reference(voice, workdir)
@@ -200,7 +231,8 @@ def render_preview(job_like: dict, text: str, out_dir: str) -> str:
     engine_id = engines.resolve(job_like.get("engine") or engines.DEFAULT)
     speed = float(job_like.get("speed", 1.0))
     exag = float(job_like.get("exaggeration", 0.5))
-    snippet = pron.apply(directives.strip(text or "")).strip()[:500] or "Hello there."
+    snippet = pron.apply(directives.strip(text or ""),
+                         job_like.get("owner")).strip()[:500] or "Hello there."
     with gpu.busy_guard():
         gpu.release_ollama()
         if engine_id == "chatterbox":
@@ -325,7 +357,8 @@ def run(job: dict, progress) -> dict:
                         # several lines in a row flows as one continuous turn.
                         if multivoice and prev_voice is not None and op["voice"] != prev_voice:
                             out.write(SEG_GAP)
-                        say = pron.apply(op["text"])          # user pronunciation fixes
+                        # the owner's own pronunciation fixes
+                        say = pron.apply(op["text"], job.get("owner"))
                         out.write(synth.synth_chunk(
                             say, op["voice"], op["speed"],
                             exaggeration=op.get("exaggeration", exaggeration),
@@ -430,30 +463,38 @@ def run(job: dict, progress) -> dict:
 
     # ---- 5. Export to Audiobookshelf ------------------------------------
     exported_to = None
+    export_error = None
     if job.get("export_abs") and os.path.isdir(LIBRARY_DIR):
         progress(stage="Adding to Audiobookshelf", percent=97, log="Copying into your library…")
         book_dir = os.path.join(LIBRARY_DIR, author, title)
-        os.makedirs(book_dir, exist_ok=True)
-        if m4b_path:
-            dest = os.path.join(book_dir, os.path.basename(m4b_path))
-            shutil.copy2(m4b_path, dest)
-            _chown(dest)
-        elif "mp3" in formats:
-            mp3_dir = os.path.join(out_base, f"{title} (MP3)")
-            for fn in os.listdir(mp3_dir):
-                dest = os.path.join(book_dir, fn)
-                shutil.copy2(os.path.join(mp3_dir, fn), dest)
+        if not _claim_export_dir(book_dir, job.get("owner", "")):
+            export_error = (f"Not exported: another user already has “{title}” by "
+                            f"{author} in the shared Audiobookshelf library. "
+                            f"Change the title or author and convert again — the "
+                            f"downloads below are unaffected.")
+            progress(log="⚠ " + export_error)
+        else:
+            if m4b_path:
+                dest = os.path.join(book_dir, os.path.basename(m4b_path))
+                shutil.copy2(m4b_path, dest)
                 _chown(dest)
-        if cover:
-            dest = os.path.join(book_dir, "cover" + os.path.splitext(cover)[1])
-            shutil.copy2(cover, dest)
-            _chown(dest)
-        _chown(book_dir)
-        _chown(os.path.join(LIBRARY_DIR, author))
-        exported_to = book_dir
+            elif "mp3" in formats:
+                mp3_dir = os.path.join(out_base, f"{title} (MP3)")
+                for fn in os.listdir(mp3_dir):
+                    dest = os.path.join(book_dir, fn)
+                    shutil.copy2(os.path.join(mp3_dir, fn), dest)
+                    _chown(dest)
+            if cover:
+                dest = os.path.join(book_dir, "cover" + os.path.splitext(cover)[1])
+                shutil.copy2(cover, dest)
+                _chown(dest)
+            _chown(book_dir)
+            _chown(os.path.join(LIBRARY_DIR, author))
+            exported_to = book_dir
 
     total_audio_ms = sum(_wav_duration_ms(cw["path"]) for cw in chapter_wavs)
     progress(stage="Done", percent=100, log="Conversion complete! 🎉")
     return {"outputs": outputs, "exported_to": exported_to,
+            "export_error": export_error,
             "duration_ms": total_audio_ms, "chapters": len(chapters),
             "title": title, "author": author}

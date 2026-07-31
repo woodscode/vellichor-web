@@ -561,6 +561,9 @@ $('#bookConvertSel').addEventListener('click', () => convertBooks(
 // ---------- jobs ----------
 async function refreshJobs() {
   const r = await fetch('/api/jobs');
+  // This poll is also the app's session heartbeat: if the cookie has died (an
+  // admin reset your password, or the account is gone), go and sign in again.
+  if (r.status === 401) { location.href = '/login'; return; }
   const { jobs } = await r.json();
   renderJobs(jobs);
 }
@@ -598,6 +601,7 @@ function renderJobs(jobs) {
         ${j.result?.duration_ms ? `<span>🎧 ${fmtTime(j.result.duration_ms)} · ${j.result.chapters} ch.</span>` : ''}
       </div>
       ${j.error ? `<div class="exported" style="color:var(--bad)">⚠ ${j.error}</div>` : ''}
+      ${j.result?.export_error ? `<div class="exported" style="color:var(--warn)">⚠ ${j.result.export_error}</div>` : ''}
       ${j.result?.exported_to ? `<div class="exported">✓ Added to Audiobookshelf</div>` : ''}
       ${dls ? `<div class="downloads">${dls}</div>` : ''}
       ${showProg && log ? `<div class="log">${log}</div>` : ''}`;
@@ -798,6 +802,139 @@ $('#logoutBtn').addEventListener('click', async () => {
   await fetch('/api/logout', { method: 'POST' }); location.href = '/login';
 });
 
+// ---------- account & people ----------
+// Everything in the app is scoped to whoever is signed in; this panel is the one
+// place that talks about accounts. Admins also manage the household from here.
+let ME = null, AUTH_ON = false;
+
+async function loadMe() {
+  try {
+    const d = await (await fetch('/api/me')).json();
+    ME = d.user; AUTH_ON = !!d.auth;
+  } catch (e) { return; }
+  $('#acctName').textContent = ME.username;
+  $('#acctWho').textContent = ME.username + (ME.role === 'admin' ? ' · admin' : '');
+  $('#acctBtn').hidden = false;
+  $('#logoutBtn').hidden = !AUTH_ON;     // nothing to sign out of yet
+  $('#peopleSec').hidden = ME.role !== 'admin';
+  $('#pwCurrent').hidden = !ME.has_password;
+  $('#pwHint').textContent = ME.has_password
+    ? 'Changing it signs you out everywhere else.'
+    : 'No password set yet — this Vellichor is open to anyone who can reach it. '
+      + 'Set one to turn sign-in on for everybody.';
+}
+
+function openAcct() {
+  $('#acctModal').hidden = false;
+  $('#pwCurrent').value = ''; $('#pwNew').value = '';
+  if (ME && ME.role === 'admin') loadUsers();
+}
+function closeAcct() { $('#acctModal').hidden = true; }
+$('#acctBtn').addEventListener('click', openAcct);
+$('#acctClose').addEventListener('click', closeAcct);
+$('#acctModal').addEventListener('click', (e) => { if (e.target.id === 'acctModal') closeAcct(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('#acctModal').hidden) closeAcct();
+});
+
+async function apiErr(r, fallback) {
+  return ((await r.json().catch(() => ({}))).detail) || fallback;
+}
+
+$('#pwSave').addEventListener('click', async () => {
+  const body = { current: $('#pwCurrent').value, new: $('#pwNew').value };
+  if (!body.new) { toast('Enter a new password', 'bad'); return; }
+  const btn = $('#pwSave'); btn.disabled = true;
+  try {
+    const r = await fetch('/api/password', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error(await apiErr(r, 'could not change password'));
+    $('#pwCurrent').value = ''; $('#pwNew').value = '';
+    await loadMe();
+    toast('Password updated ✨', 'good');
+  } catch (e) { toast(e.message, 'bad'); }
+  finally { btn.disabled = false; }
+});
+
+async function loadUsers() {
+  const list = $('#userList');
+  let data;
+  try { data = await (await fetch('/api/users')).json(); }
+  catch (e) { list.innerHTML = '<div class="muted small">Could not load people.</div>'; return; }
+  list.innerHTML = '';
+  for (const u of (data.users || [])) {
+    const isMe = u.username === data.me;
+    const row = document.createElement('div');
+    row.className = 'user-row';
+    row.innerHTML = `<span class="user-name">${u.username}${isMe ? ' <span class="user-you">(you)</span>' : ''}</span>
+      <span class="user-role">${u.role}</span>`;
+    const reset = document.createElement('button');
+    reset.type = 'button'; reset.className = 'ghost'; reset.textContent = 'Reset password';
+    reset.addEventListener('click', async () => {
+      const pw = prompt(`New password for “${u.username}” (6+ characters):`);
+      if (!pw) return;
+      const r = await fetch(`/api/users/${u.id}/password`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: pw }),
+      });
+      toast(r.ok ? `Password reset — ${u.username} is signed out everywhere` : await apiErr(r, 'Could not reset'),
+        r.ok ? 'good' : 'bad');
+    });
+    row.appendChild(reset);
+    if (!isMe) {
+      const role = document.createElement('button');
+      role.type = 'button'; role.className = 'ghost';
+      role.textContent = u.role === 'admin' ? 'Make user' : 'Make admin';
+      role.addEventListener('click', async () => {
+        const r = await fetch(`/api/users/${u.id}/role`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ role: u.role === 'admin' ? 'user' : 'admin' }),
+        });
+        if (!r.ok) { toast(await apiErr(r, 'Could not change role'), 'bad'); return; }
+        loadUsers();
+      });
+      row.appendChild(role);
+      const del = document.createElement('button');
+      del.type = 'button'; del.className = 'ref-del'; del.textContent = '✕';
+      del.title = 'Delete this person and everything they own';
+      del.addEventListener('click', async () => {
+        if (!confirm(`Delete “${u.username}”?\n\nThis also deletes their stories, saved `
+          + `voices, book library and conversions. Audiobooks already exported to `
+          + `Audiobookshelf stay there.`)) return;
+        const r = await fetch('/api/users/' + u.id, { method: 'DELETE' });
+        if (!r.ok) { toast(await apiErr(r, 'Could not delete'), 'bad'); return; }
+        toast(`Deleted “${u.username}”`, 'good');
+        loadUsers();
+      });
+      row.appendChild(del);
+    }
+    list.appendChild(row);
+  }
+}
+
+$('#nuAdd').addEventListener('click', async () => {
+  const body = {
+    username: $('#nuUser').value.trim().toLowerCase(),
+    password: $('#nuPass').value,
+    role: $('#nuRole').value,
+  };
+  if (!body.username || !body.password) { toast('Username and password, please', 'bad'); return; }
+  const btn = $('#nuAdd'); btn.disabled = true;
+  try {
+    const r = await fetch('/api/users', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error(await apiErr(r, 'could not add'));
+    $('#nuUser').value = ''; $('#nuPass').value = '';
+    await loadMe(); await loadUsers();
+    toast(`Added “${body.username}”`, 'good');
+  } catch (e) { toast(e.message, 'bad'); }
+  finally { btn.disabled = false; }
+});
+
 // ---------- setting presets ----------
 let PRESETS = [];
 async function loadPresets() {
@@ -955,14 +1092,16 @@ $('#storyDel').addEventListener('click', async () => {
   if (currentStoryId === id) currentStoryId = null;
   loadStories();
 });
-// Browser autosave so a refresh/close never loses the current draft.
+// Browser autosave so a refresh/close never loses the current draft. Keyed by
+// account, so two people sharing a browser don't inherit each other's draft.
+function draftKey() { return ME ? `vellichor-draft:${ME.username}` : 'vellichor-draft'; }
 function saveDraft() {
-  try { localStorage.setItem('vellichor-draft',
+  try { localStorage.setItem(draftKey(),
     JSON.stringify({ title: $('#storyTitle').value, text: $('#storyText').value })); } catch (e) {}
 }
 function restoreDraft() {
   try {
-    const d = JSON.parse(localStorage.getItem('vellichor-draft') || 'null');
+    const d = JSON.parse(localStorage.getItem(draftKey()) || 'null');
     if (d && !$('#storyText').value && !$('#storyTitle').value) {
       if (d.title) $('#storyTitle').value = d.title;
       if (d.text) $('#storyText').value = d.text;
@@ -974,7 +1113,7 @@ function restoreDraft() {
 }));
 
 // ---------- boot ----------
-restoreDraft();
+loadMe().then(restoreDraft);      // the draft key depends on who we are
 loadVoices();
 loadEngines();
 loadMyVoices();

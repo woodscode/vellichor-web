@@ -19,8 +19,12 @@ import time
 import requests
 import soundfile as sf
 
-BUILTIN_DIR = "/data/ambience/builtin"
-USER_DIR = "/data/ambience"
+import paths
+
+# Shared by everyone: the bundled beds, plus any track dropped into the
+# data/ambience share. A sound bed isn't personal the way a story is.
+BUILTIN_DIR = os.path.join(paths.AMBIENCE_DIR, "builtin")
+USER_DIR = paths.AMBIENCE_DIR
 AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".ogg", ".flac")
 
 # Records which soundpack ids have been fetched, so we don't re-download every

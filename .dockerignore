@@ -12,3 +12,4 @@ venv/
 README.md
 docker-compose.yml
 LICENSE
+tests/

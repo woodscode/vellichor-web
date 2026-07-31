@@ -14,7 +14,7 @@
   </script>
   <title>Vellichor · Audiobook Studio</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E📖%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/style.css?v=4" />
+  <link rel="stylesheet" href="/static/style.css?v=5" />
 </head>
 <body>
   <header class="topbar">
@@ -27,7 +27,8 @@
         <option value="violet">✦ Violet</option>
       </select>
       <span id="device" class="chip" title="Compute device"></span>
-      <button id="logoutBtn" class="ghost" title="Sign out">Sign out</button>
+      <button id="acctBtn" class="ghost" title="Your account" hidden>👤 <span id="acctName"></span></button>
+      <button id="logoutBtn" class="ghost" title="Sign out" hidden>Sign out</button>
     </div>
   </header>
 
@@ -251,7 +252,50 @@ Write or paste your story here. Use # Heading lines to split it into chapters.">
     <div id="jobs" class="jobs"></div>
   </section>
 
+  <!-- ============ ACCOUNT / PEOPLE ============ -->
+  <div id="acctModal" class="modal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>👤 <span id="acctWho"></span></h2>
+        <button id="acctClose" class="ref-del" title="Close">✕</button>
+      </div>
+
+      <div class="modal-sec">
+        <h3>Your password</h3>
+        <p id="pwHint" class="muted small"></p>
+        <div class="acct-row">
+          <input id="pwCurrent" class="field" type="password" placeholder="Current password"
+                 autocomplete="current-password" />
+        </div>
+        <div class="acct-row">
+          <input id="pwNew" class="field" type="password" placeholder="New password (6+ characters)"
+                 autocomplete="new-password" />
+          <button id="pwSave" class="primary" type="button">Update</button>
+        </div>
+      </div>
+
+      <div class="modal-sec" id="peopleSec" hidden>
+        <h3>People</h3>
+        <div id="userList" class="user-list"></div>
+        <div class="acct-row acct-new">
+          <input id="nuUser" class="field" placeholder="username" autocapitalize="none"
+                 spellcheck="false" />
+          <input id="nuPass" class="field" type="password" placeholder="initial password"
+                 autocomplete="new-password" />
+          <select id="nuRole" class="field">
+            <option value="user">User</option>
+            <option value="admin">Admin</option>
+          </select>
+          <button id="nuAdd" class="primary" type="button">Add</button>
+        </div>
+        <p class="muted small">Everyone gets their own stories, saved voices, book library
+          and conversions. The voice models, ambience beds and the Audiobookshelf
+          library are shared.</p>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>

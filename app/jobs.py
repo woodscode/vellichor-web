@@ -1,6 +1,12 @@
 """Job manager: a single background worker thread runs conversions one at a
 time (so the GPU isn't oversubscribed). State is persisted to disk so the job
-history survives restarts."""
+history survives restarts.
+
+The queue is shared by every user — there is one GPU — but each job carries its
+owner, and every lookup here takes the requesting user's id and refuses to
+resolve someone else's job. Callers turn that refusal into a 404, so a job id
+guessed from another account reveals nothing.
+"""
 import json
 import os
 import queue
@@ -9,10 +15,11 @@ import time
 import traceback
 
 import convert
+import paths
+import users
 
-DATA_DIR = "/data"
-JOBS_DIR = os.path.join(DATA_DIR, "jobs")
-DB_PATH = os.path.join(DATA_DIR, "jobs.json")
+JOBS_DIR = paths.JOBS_DIR
+DB_PATH = paths.JOBS_DB
 MAX_LOG = 200
 
 
@@ -34,11 +41,17 @@ class JobManager:
                     self.jobs = json.load(f)
             except Exception:
                 self.jobs = {}
-        # any job left "running"/"queued" from a previous run is now stale
+        fallback = None
         for j in self.jobs.values():
+            # any job left "running"/"queued" from a previous run is now stale
             if j["status"] in ("running", "queued"):
                 j["status"] = "interrupted"
                 j["stage"] = "Interrupted by restart"
+            # Belt-and-braces: migrate.py stamps the pre-accounts history, but an
+            # unowned job must never be visible to everyone.
+            if not j.get("owner"):
+                fallback = fallback or users.bootstrap_admin()["id"]
+                j["owner"] = fallback
 
     def _save(self):
         tmp = DB_PATH + ".tmp"
@@ -49,6 +62,8 @@ class JobManager:
     # ---- public api -----------------------------------------------------
     def create(self, spec: dict) -> dict:
         jid = spec["id"]
+        if not spec.get("owner"):
+            raise ValueError("a job must have an owner")
         workdir = os.path.join(JOBS_DIR, jid)
         os.makedirs(workdir, exist_ok=True)
         job = {
@@ -85,29 +100,38 @@ class JobManager:
                 "duration_ms": res.get("duration_ms"),
                 "chapters": res.get("chapters"),
                 "exported_to": res.get("exported_to"),
+                "export_error": res.get("export_error"),
                 "downloads": [{"label": o["label"], "name": o["name"],
                                "kind": o["kind"]} for o in res.get("outputs", [])],
             }
         return out
 
-    def list(self):
-        with self.lock:
-            return [self.public(j) for j in sorted(
-                self.jobs.values(), key=lambda x: x["created"], reverse=True)]
+    def _owned(self, jid, owner):
+        """The job, but only if `owner` owns it (caller must hold the lock)."""
+        job = self.jobs.get(jid)
+        return job if job and job.get("owner") == owner else None
 
-    def get(self, jid):
+    def list(self, owner):
         with self.lock:
-            j = self.jobs.get(jid)
+            mine = [j for j in self.jobs.values() if j.get("owner") == owner]
+            return [self.public(j) for j in sorted(
+                mine, key=lambda x: x["created"], reverse=True)]
+
+    def get(self, jid, owner):
+        with self.lock:
+            j = self._owned(jid, owner)
             return self.public(j) if j else None
 
     def get_raw(self, jid):
+        """Unfiltered — for the worker thread, which is already running a job it
+        was handed. Request paths must use the owner-checked helpers."""
         with self.lock:
             return self.jobs.get(jid)
 
-    def cancel(self, jid):
+    def cancel(self, jid, owner):
         """Signal a running/queued job to stop at the next checkpoint."""
         with self.lock:
-            job = self.jobs.get(jid)
+            job = self._owned(jid, owner)
             if not job or job["status"] not in ("running", "queued"):
                 return False
             job["cancel"] = True
@@ -119,23 +143,40 @@ class JobManager:
             self._save()
         return True
 
-    def delete(self, jid):
+    def delete(self, jid, owner):
         with self.lock:
-            j = self.jobs.get(jid)
-            if j:
-                j["cancel"] = True          # stop the worker if it's still running
-            j = self.jobs.pop(jid, None)
+            j = self._owned(jid, owner)
+            if not j:
+                return False
+            j["cancel"] = True              # stop the worker if it's still running
+            self.jobs.pop(jid, None)
             self._save()
-        if j:
-            import shutil
-            shutil.rmtree(j["workdir"], ignore_errors=True)
-        return bool(j)
+        import shutil
+        shutil.rmtree(j["workdir"], ignore_errors=True)
+        return True
 
-    def find_output(self, jid, name):
-        job = self.get_raw(jid)
-        if not job or not job.get("result"):
-            return None
-        for o in job["result"].get("outputs", []):
+    def purge_owner(self, owner) -> int:
+        """Drop every job belonging to a (usually deleted) account."""
+        with self.lock:
+            doomed = [j for j in self.jobs.values() if j.get("owner") == owner]
+            for j in doomed:
+                j["cancel"] = True
+                self.jobs.pop(j["id"], None)
+            if doomed:
+                self._save()
+        import shutil
+        for j in doomed:
+            # .get: a malformed entry must not abort the account deletion this
+            # is part of, leaving the account half-removed.
+            if j.get("workdir"):
+                shutil.rmtree(j["workdir"], ignore_errors=True)
+        return len(doomed)
+
+    def find_output(self, jid, name, owner):
+        with self.lock:
+            job = self._owned(jid, owner)
+            outputs = list((job.get("result") or {}).get("outputs", [])) if job else []
+        for o in outputs:
             if o["name"] == name and os.path.exists(o["path"]):
                 return o["path"]
         return None

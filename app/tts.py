@@ -6,10 +6,11 @@ import threading
 import numpy as np
 import soundfile as sf
 
+import paths
 import voices as voicecat
 
 SAMPLE_RATE = 24000
-SAMPLES_DIR = "/data/samples"
+SAMPLES_DIR = paths.SAMPLES_DIR
 
 
 class Engine:
